@@ -1,5 +1,6 @@
 # 构建产物
 VideoConv.exe
+VideoConv.exe.sha256
 *.test.exe
 
 # 内置 FFmpeg 包体积超过 GitHub 单文件限制，克隆后按 README 下载
