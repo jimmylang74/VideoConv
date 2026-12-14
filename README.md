@@ -21,6 +21,13 @@ Windows 批量视频转码工具：把选定目录里的视频统一转成 **108
 - 记忆上次目录和设置
 - exe 和窗口都带应用图标
 
+## 下载
+
+已编译的 Windows x64 版本在 [Releases](https://github.com/jimmylang74/VideoConv/releases/latest)：
+
+- `VideoConv.exe` — 自包含单文件程序，已内置 FFmpeg
+- `VideoConv.exe.sha256` — SHA-256 校验值
+
 ## 运行
 
 需要 Windows 10/11 x64。**FFmpeg 已经打包进程序，不需要另外下载或安装。**
