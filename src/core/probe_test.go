@@ -1,6 +1,7 @@
-package main
+package core
 
 import (
+	"videoconv/config"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,7 +9,7 @@ import (
 
 func TestOutputPathDefaultsToOutputSubdir(t *testing.T) {
 	in := filepath.FromSlash("D:/videos/第01集.mkv")
-	got := outputPath(in, "")
+	got := OutputPathForTarget(in, "", config.DefaultTarget())
 	want := filepath.FromSlash("D:/videos/output/第01集_hevc1080p.mp4")
 	if got != want {
 		t.Fatalf("outputPath = %q, want %q", got, want)
@@ -17,7 +18,7 @@ func TestOutputPathDefaultsToOutputSubdir(t *testing.T) {
 
 func TestOutputPathCustomDir(t *testing.T) {
 	in := filepath.FromSlash("D:/videos/sub/第02集.mp4")
-	got := outputPath(in, filepath.FromSlash("E:/out"))
+	got := OutputPathForTarget(in, filepath.FromSlash("E:/out"), config.DefaultTarget())
 	want := filepath.FromSlash("E:/out/第02集_hevc1080p.mp4")
 	if got != want {
 		t.Fatalf("outputPath = %q, want %q", got, want)
@@ -26,7 +27,7 @@ func TestOutputPathCustomDir(t *testing.T) {
 
 func TestOutputPathStripsExistingSuffix(t *testing.T) {
 	in := filepath.FromSlash("D:/videos/第03集_hevc1080p.mp4")
-	got := outputPath(in, "")
+	got := OutputPathForTarget(in, "", config.DefaultTarget())
 	want := filepath.FromSlash("D:/videos/output/第03集_hevc1080p.mp4")
 	if got != want {
 		t.Fatalf("outputPath = %q, want %q", got, want)
@@ -41,7 +42,7 @@ func TestCollectPathsRecursiveSkipsOutputDir(t *testing.T) {
 	mustWrite(t, filepath.Join(root, "output", "a_hevc1080p.mp4"))
 	mustWrite(t, filepath.Join(root, "sub", "output", "c_hevc1080p.mp4"))
 
-	paths, err := collectPaths(root, true)
+	paths, err := CollectPaths(root, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestCollectPathsNonRecursive(t *testing.T) {
 	mustWrite(t, filepath.Join(root, "a.mp4"))
 	mustWrite(t, filepath.Join(root, "sub", "c.mkv"))
 
-	paths, err := collectPaths(root, false)
+	paths, err := CollectPaths(root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +80,8 @@ func TestIsConvertedName(t *testing.T) {
 		"_hevc1080p_backup.mp4": false,
 	}
 	for name, want := range cases {
-		if got := isConvertedName(name); got != want {
-			t.Errorf("isConvertedName(%q) = %v, want %v", name, got, want)
+		if got := IsConvertedName(name); got != want {
+			t.Errorf("IsConvertedName(%q) = %v, want %v", name, got, want)
 		}
 	}
 }

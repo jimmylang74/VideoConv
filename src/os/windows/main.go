@@ -45,9 +45,10 @@ type App struct {
 	srcEdit, outEdit, qualityEdit *walk.LineEdit
 	encCombo, speedCombo          *walk.ComboBox
 	audioCombo, resCombo          *walk.ComboBox
+	containerCombo, vcodecCombo, acodecCombo *walk.ComboBox
 	parallelCombo                 *walk.ComboBox
 	recursiveCB, skipCB           *walk.CheckBox
-	scanBtn, startBtn, stopBtn    *walk.PushButton
+	scanBtn, startBtn, pauseBtn, stopBtn *walk.PushButton
 	srcBrowseBtn, outBrowseBtn    *walk.PushButton
 	progress                      *walk.ProgressBar
 	statusLbl, selLbl             *walk.Label
@@ -56,9 +57,12 @@ type App struct {
 	ffmpeg, ffprobe string
 
 	running  bool
+	paused   bool
 	scanBusy bool
 	cancel   context.CancelFunc
+	pauseCh  chan struct{}
 	failures []string
+	mu       sync.Mutex
 }
 
 func main() {
@@ -71,6 +75,8 @@ func main() {
 	cfg := loadConfig()
 	a := &App{}
 	a.icon = loadAppIcon()
+	a.pauseCh = make(chan struct{})
+	close(a.pauseCh)
 	a.ffmpeg, a.ffprobe = findTools()
 
 	// 缺少 FFmpeg 时先询问是否安装内置包；装好后重新检测，成功则继续进入主界面。
@@ -86,18 +92,21 @@ func main() {
 	}
 	a.statusLbl.SetText("就绪 · " + a.ffmpeg)
 
+	tgt := normalizeTarget(cfg.Target)
+	a.containerCombo.SetText(tgt.Container)
+	a.vcodecCombo.SetText(tgt.VideoCodec)
+	a.acodecCombo.SetText(tgt.AudioCodec)
 	if cfg.LastDir != "" && dirExists(cfg.LastDir) {
 		a.srcEdit.SetText(cfg.LastDir)
 		a.scan()
 	}
-
 	a.mw.Run()
 }
 
 func (a *App) buildUI(cfg *Config) error {
 	mw := MainWindow{
 		AssignTo: &a.mw,
-		Title:    "视频批量转码 · H.265 / 1080p / AAC",
+		Title:    "视频批量转码（目标可配置）",
 		Size:     Size{Width: 1260, Height: 780},
 		MinSize:  Size{Width: 1000, Height: 620},
 		Layout:   VBox{},
@@ -142,14 +151,19 @@ func (a *App) buildUI(cfg *Config) error {
 					Composite{
 						Layout: HBox{},
 						Children: []Widget{
+							Label{Text: "目标容器："},
+							ComboBox{AssignTo: &a.containerCombo, Model: []string{"mp4","mkv","mov","webm","ts"}, Editable: true, MinSize: Size{Width: 75, Height: 0}},
+							Label{Text: "视频："},
+							ComboBox{AssignTo: &a.vcodecCombo, Model: []string{"hevc","h264","av1","copy"}, Editable: true, MinSize: Size{Width: 80, Height: 0}},
+							Label{Text: "音频："},
+							ComboBox{AssignTo: &a.acodecCombo, Model: []string{"aac","ac3","eac3","opus","flac","copy"}, Editable: true, MinSize: Size{Width: 80, Height: 0}},
 							CheckBox{AssignTo: &a.recursiveCB, Text: "包含子目录", Checked: cfg.Recursive},
-							CheckBox{AssignTo: &a.skipCB, Text: "跳过已存在的输出文件", Checked: cfg.SkipExisting},
+							CheckBox{AssignTo: &a.skipCB, Text: "跳过已存在输出", Checked: cfg.SkipExisting},
 							Label{Text: "同时转码："},
-							ComboBox{AssignTo: &a.parallelCombo, Model: parallelNames, CurrentIndex: clampInt(cfg.Parallel-1, 0, len(parallelNames)-1), MinSize: Size{Width: 90, Height: 0}},
-							HSpacer{},
-							Label{Text: "已达标（MP4 / HEVC / 1080p / AAC）的视频会自动跳过"},
+							ComboBox{AssignTo: &a.parallelCombo, Model: parallelNames, CurrentIndex: clampInt(cfg.Parallel-1, 0, len(parallelNames)-1), MinSize: Size{Width: 80, Height: 0}},
 						},
 					},
+					Composite{Layout: HBox{}, Children: []Widget{Label{Text: "提示：按当前目标自动跳过；运行中可暂停，暂停后仅可改编码器/并发，目标需停止后修改。"}, HSpacer{}}},
 				},
 			},
 			TableView{
@@ -461,7 +475,7 @@ func (a *App) scan() {
 			go func() {
 				defer wg.Done()
 				sem <- struct{}{}
-				info, perr := probeFile(a.ffprobe, items[i].Path)
+				info, perr := probeFile(a.ffprobe, items[i].Path, a.getTarget())
 				<-sem
 
 				a.ui(func() {
@@ -573,7 +587,9 @@ func (a *App) onStart() {
 		return
 	}
 
+	target := a.getTarget()
 	o := ConvertOptions{
+		Target:       target,
 		Encoder:      a.encCombo.CurrentIndex(),
 		Quality:      q,
 		Speed:        a.speedCombo.CurrentIndex(),
@@ -599,6 +615,8 @@ func (a *App) onStart() {
 
 	a.failures = nil
 	a.progress.SetValue(0)
+	a.mu.Lock(); a.paused = false; a.pauseCh = make(chan struct{}); close(a.pauseCh); a.mu.Unlock()
+	a.pauseBtn.SetText("暂停")
 	a.setRunning(true)
 	a.statusLbl.SetText("准备转码…")
 
@@ -671,10 +689,10 @@ func (a *App) convertAll(ctx context.Context, queue []*VideoItem, o ConvertOptio
 			defer wg.Done()
 			for it := range jobs {
 				it := it
-				if ctx.Err() != nil {
-					markCancelled(it)
-					continue
-				}
+				if ctx.Err() != nil { markCancelled(it); continue }
+				if err := a.waitIfPaused(ctx); err != nil { markCancelled(it); continue }
+				local := o
+				local.Encoder = a.encCombo.CurrentIndex()
 
 				a.ui(func() {
 					it.Status = "转码中"
@@ -690,7 +708,7 @@ func (a *App) convertAll(ctx context.Context, queue []*VideoItem, o ConvertOptio
 					}
 				})
 
-				err := a.convertOne(ctx, it, o, func(pct int, speed, eta string) {
+				err := a.convertOne(ctx, it, local, func(pct int, speed, eta string) {
 					a.ui(func() {
 						it.Progress = pct
 						it.Speed = speed
@@ -792,7 +810,47 @@ func (a *App) finish(cancelled bool, items []*VideoItem) {
 	walk.MsgBox(a.mw, "转码结束", msg, walk.MsgBoxIconInformation)
 }
 
+
+func (a *App) getTarget() TargetConfig {
+	resIdx := a.resCombo.CurrentIndex()
+	maxH, force := 1080, false
+	switch resIdx { case 0: maxH, force = 1080, false; case 1: maxH, force = 1080, true; case 2: maxH, force = 0, false }
+	return normalizeTarget(TargetConfig{Container: strings.TrimSpace(a.containerCombo.Text()), VideoCodec: strings.TrimSpace(a.vcodecCombo.Text()), AudioCodec: strings.TrimSpace(a.acodecCombo.Text()), MaxHeight: maxH, ForceScale: force})
+}
+func (a *App) waitIfPaused(ctx context.Context) error {
+	for { a.mu.Lock(); paused := a.paused; ch := a.pauseCh; a.mu.Unlock(); if !paused { return nil }; select { case <-ctx.Done(): return ctx.Err(); case <-ch: } }
+}
+func (a *App) onPauseResume() {
+	a.mu.Lock()
+	if !a.running { a.mu.Unlock(); return }
+	if a.paused { a.paused = false; close(a.pauseCh); a.mu.Unlock(); a.pauseBtn.SetText("暂停"); a.statusLbl.SetText("继续中…"); a.applyRuntimeLocks(true,false); return }
+	a.paused = true; a.pauseCh = make(chan struct{}); a.mu.Unlock(); a.pauseBtn.SetText("继续"); a.statusLbl.SetText("已暂停（可修改编码器/并发；目标需停止后修改）"); a.applyRuntimeLocks(true,true)
+}
+func (a *App) applyRuntimeLocks(running bool, paused bool) {
+	allowEnc := running && paused
+	allowParallel := running && paused
+	a.scanBtn.SetEnabled(!running)
+	a.startBtn.SetEnabled(!running)
+	a.stopBtn.SetEnabled(running)
+	a.pauseBtn.SetEnabled(running)
+	a.srcBrowseBtn.SetEnabled(!running)
+	a.outBrowseBtn.SetEnabled(!running)
+	a.srcEdit.SetEnabled(!running)
+	a.outEdit.SetEnabled(!running)
+	a.encCombo.SetEnabled(!running || allowEnc)
+	a.qualityEdit.SetEnabled(!running)
+	a.speedCombo.SetEnabled(!running)
+	a.audioCombo.SetEnabled(!running)
+	a.resCombo.SetEnabled(!running)
+	a.containerCombo.SetEnabled(!running)
+	a.vcodecCombo.SetEnabled(!running)
+	a.acodecCombo.SetEnabled(!running)
+	a.parallelCombo.SetEnabled(!running || allowParallel)
+	a.recursiveCB.SetEnabled(!running)
+	a.skipCB.SetEnabled(!running)
+}
 func (a *App) onStop() {
+	a.mu.Lock(); if a.paused { a.paused=false; close(a.pauseCh) }; a.mu.Unlock()
 	if a.cancel != nil {
 		a.cancel()
 	}
@@ -836,7 +894,7 @@ func (a *App) onClose(canceled *bool, reason walk.CloseReason) {
 func (a *App) saveCfg() {
 	saveConfig(&Config{
 		LastDir:      a.srcEdit.Text(),
-		OutDir:       a.outEdit.Text(),
+		OutDir:       strings.TrimSpace(a.outEdit.Text()),
 		Encoder:      a.encCombo.CurrentIndex(),
 		Quality:      a.qualityEdit.Text(),
 		Speed:        a.speedCombo.CurrentIndex(),
@@ -845,45 +903,21 @@ func (a *App) saveCfg() {
 		Recursive:    a.recursiveCB.Checked(),
 		SkipExisting: a.skipCB.Checked(),
 		Parallel:     a.parallelCombo.CurrentIndex() + 1,
+		Target:       a.getTarget(),
 	})
 }
 
 func (a *App) setBusy(busy bool, status string) {
 	a.scanBusy = busy
-	enable := !busy && !a.running
-
-	a.scanBtn.SetEnabled(enable)
-	a.startBtn.SetEnabled(enable && len(a.model.items) > 0)
-	a.srcBrowseBtn.SetEnabled(enable)
-	a.outBrowseBtn.SetEnabled(enable)
-	a.encCombo.SetEnabled(enable)
-	a.qualityEdit.SetEnabled(enable)
-	a.speedCombo.SetEnabled(enable)
-	a.audioCombo.SetEnabled(enable)
-	a.resCombo.SetEnabled(enable)
-	a.parallelCombo.SetEnabled(enable)
-	a.recursiveCB.SetEnabled(enable)
-	a.skipCB.SetEnabled(enable)
-	a.statusLbl.SetText(status)
+	a.applyRuntimeLocks(busy || a.running, a.paused)
+	if !busy && !a.running { a.startBtn.SetEnabled(len(a.model.items) > 0) }
+	if status != "" { a.statusLbl.SetText(status) }
 }
 
 func (a *App) setRunning(r bool) {
-	a.running = r
-	enable := !r && !a.scanBusy
-
-	a.scanBtn.SetEnabled(enable)
-	a.startBtn.SetEnabled(enable && len(a.model.items) > 0)
-	a.srcBrowseBtn.SetEnabled(enable)
-	a.outBrowseBtn.SetEnabled(enable)
-	a.encCombo.SetEnabled(enable)
-	a.qualityEdit.SetEnabled(enable)
-	a.speedCombo.SetEnabled(enable)
-	a.audioCombo.SetEnabled(enable)
-	a.resCombo.SetEnabled(enable)
-	a.parallelCombo.SetEnabled(enable)
-	a.recursiveCB.SetEnabled(enable)
-	a.skipCB.SetEnabled(enable)
-	a.stopBtn.SetEnabled(r)
+	a.mu.Lock(); a.running = r; if !r { a.paused = false }; paused := a.paused; a.mu.Unlock()
+	a.applyRuntimeLocks(r, paused)
+	if !r { a.startBtn.SetEnabled(len(a.model.items) > 0 && !a.scanBusy); a.pauseBtn.SetText("暂停") }
 }
 
 func exeDir() string {

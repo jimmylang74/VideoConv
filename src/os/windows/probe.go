@@ -43,7 +43,7 @@ type probeStream struct {
 }
 
 // probeFile 读取媒体信息，并计算是否已达标、视频/音频能否直接复制。
-func probeFile(ffprobe, path string) (*VideoItem, error) {
+func probeFile(ffprobe, path string, target TargetConfig) (*VideoItem, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
@@ -105,20 +105,22 @@ func probeFile(ffprobe, path string) (*VideoItem, error) {
 		return nil, fmt.Errorf("没有找到视频流")
 	}
 
-	// 1080p 档：不超过 1920×1080，且宽或高达到 1920/1080。
-	it.ResOK = it.Width > 0 && it.Height > 0 &&
-		it.Width <= 1920 && it.Height <= 1080 &&
-		(it.Width == 1920 || it.Height == 1080)
+	target = normalizeTarget(target)
+	maxH := target.MaxHeight
+	if maxH <= 0 { maxH = 100000 }
+	it.ResOK = (it.Width == 0 && it.Height == 0) || it.Height <= maxH
+	if target.ForceScale && maxH < 100000 && it.Height > 0 { it.ResOK = it.Height == maxH }
 
-	hevc := strings.EqualFold(it.VCodec, "hevc") || strings.EqualFold(it.VCodec, "h265")
-	aac := strings.EqualFold(it.ACodec, "aac")
-
-	it.CopyVideo = hevc && it.ResOK
-	it.CopyAudio = aac
+	vc := strings.ToLower(it.VCodec)
+	ac := strings.ToLower(it.ACodec)
+	isTargetVideo := vc == target.VideoCodec || (target.VideoCodec == "hevc" && (vc=="hevc"||vc=="h265")) || (target.VideoCodec=="h264" && (vc=="h264"||vc=="avc")) || target.VideoCodec=="copy"
+	isTargetAudio := (!it.HasAudio) || ac == target.AudioCodec || (target.AudioCodec=="aac" && ac=="aac") || target.AudioCodec=="copy" || (target.AudioCodec=="libopus" && ac=="opus")
+	it.CopyVideo = isTargetVideo && it.ResOK
+	it.CopyAudio = isTargetAudio
 
 	ext := strings.ToLower(filepath.Ext(path))
-	mp4 := ext == ".mp4" || ext == ".m4v"
-	it.Compliant = mp4 && it.CopyVideo && it.HasAudio && it.CopyAudio
+	containerOK := ext == "."+target.Container
+	it.Compliant = containerOK && it.CopyVideo && (!it.HasAudio || it.CopyAudio) && it.SubBitmap == 0
 
 	return it, nil
 }

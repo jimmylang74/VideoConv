@@ -24,6 +24,7 @@ func hiddenWindow() *syscall.SysProcAttr {
 }
 
 type ConvertOptions struct {
+	Target       TargetConfig
 	Encoder      int // 0=libx265 1=nvenc 2=qsv 3=amf
 	Quality      int // CRF / CQ / global_quality
 	Speed        int // 0=快 1=平衡 2=慢
@@ -56,11 +57,10 @@ func buildArgs(it *VideoItem, out string, o ConvertOptions) []string {
 	args = append(args, videoArgs(it, o)...)
 	args = append(args, audioArgs(it, o)...)
 
-	args = append(args,
-		"-movflags", "+faststart",
-		"-progress", "pipe:1", "-nostats",
-		"-loglevel", "error",
-		out)
+	if o.Target.Container == "mp4" || o.Target.Container == "mov" || o.Target.Container == "m4v" {
+		args = append(args, "-movflags", "+faststart")
+	}
+	args = append(args, "-progress", "pipe:1", "-nostats", "-loglevel", "error", out)
 	return args
 }
 
@@ -238,7 +238,7 @@ func (a *App) convertOne(ctx context.Context, it *VideoItem, o ConvertOptions,
 
 	// 目标文件已存在时：内容达标则直接跳过；否则按“跳过已存在”设置处理。
 	if st, err := os.Stat(out); err == nil && st.Size() > 0 {
-		if info, e := probeFile(a.ffprobe, out); e == nil && info.Compliant {
+		if info, e := probeFile(a.ffprobe, out, o.Target); e == nil && info.Compliant {
 			a.ui(func() {
 				it.Status = "输出已达标，跳过"
 				it.Progress = 100
@@ -308,4 +308,18 @@ func clampInt(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+
+func encoderSupportsOption(encoder, option string) bool {
+	bin, err := exec.LookPath("ffmpeg")
+	if err != nil || bin == "" {
+		bin, _ = findTools()
+	}
+	if bin == "" { return false }
+	cmd := exec.Command(bin, "-hide_banner", "-h", "encoder="+encoder)
+	cmd.SysProcAttr = hiddenWindow()
+	out, err2 := cmd.CombinedOutput()
+	if err2 != nil && len(out) == 0 { return false }
+	return strings.Contains(string(out), option)
 }

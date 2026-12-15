@@ -2,8 +2,13 @@
 VideoConv.exe
 VideoConv.exe.sha256
 *.test.exe
+/dist/VideoConv.exe
+/dist/VideoConv.exe.sha256
+/dist/videoconv-linux-*
 
 # 内置 FFmpeg 包体积超过 GitHub 单文件限制，克隆后按 README 下载
+src/os/windows/bundle/*.zip
+src/os/windows/bundle/*.zip.part
 bundle/*.zip
 bundle/*.zip.part
 
