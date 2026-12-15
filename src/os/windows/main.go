@@ -197,6 +197,7 @@ func (a *App) buildUI(cfg *Config) error {
 				Layout: HBox{},
 				Children: []Widget{
 					PushButton{AssignTo: &a.startBtn, Text: "开始转码", MinSize: Size{Width: 110, Height: 34}, Enabled: false, OnClicked: a.onStart},
+					PushButton{AssignTo: &a.pauseBtn, Text: "暂停", MinSize: Size{Width: 90, Height: 34}, Enabled: false, OnClicked: a.onPauseResume},
 					PushButton{AssignTo: &a.stopBtn, Text: "停止", MinSize: Size{Width: 90, Height: 34}, Enabled: false, OnClicked: a.onStop},
 					Label{AssignTo: &a.selLbl, Text: "未选择 = 转换全部待处理"},
 					HSpacer{},
