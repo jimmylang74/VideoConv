@@ -43,7 +43,8 @@ type probeStream struct {
 }
 
 // probeFile 读取媒体信息，并计算是否已达标、视频/音频能否直接复制。
-func probeFile(ffprobe, path string, target TargetConfig) (*VideoItem, error) {
+// audioMode：0=保留原声道 1=立体声 2.0（影响达标判定，见 applyCompliance）。
+func probeFile(ffprobe, path string, target TargetConfig, audioMode int) (*VideoItem, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
@@ -105,6 +106,15 @@ func probeFile(ffprobe, path string, target TargetConfig) (*VideoItem, error) {
 		return nil, fmt.Errorf("没有找到视频流")
 	}
 
+	applyCompliance(it, target, audioMode)
+	return it, nil
+}
+
+// applyCompliance 根据目标设置与音频模式判定“已达标 / 可无损处理”标记。
+// audioMode：0=保留原声道 1=立体声 2.0。选择立体声时，多于 2 声道的源需要
+// 降混重编码音频，不能算已达标（否则 5.1 音轨的文件会被错误跳过）。
+// 该函数可重复调用：探测后、或目标/音频设置变化后均可重新判定。
+func applyCompliance(it *VideoItem, target TargetConfig, audioMode int) {
 	target = normalizeTarget(target)
 	maxH := target.MaxHeight
 	if maxH <= 0 { maxH = 100000 }
@@ -118,11 +128,11 @@ func probeFile(ffprobe, path string, target TargetConfig) (*VideoItem, error) {
 	it.CopyVideo = isTargetVideo && it.ResOK
 	it.CopyAudio = isTargetAudio
 
-	ext := strings.ToLower(filepath.Ext(path))
+	ext := strings.ToLower(filepath.Ext(it.Path))
 	containerOK := ext == "."+target.Container
-	it.Compliant = containerOK && it.CopyVideo && (!it.HasAudio || it.CopyAudio) && it.SubBitmap == 0
-
-	return it, nil
+	// 立体声模式下，多声道（>2）源必须降混重编码，不算达标。
+	audioChOK := !it.HasAudio || (it.CopyAudio && (audioMode != 1 || it.Channels <= 2))
+	it.Compliant = containerOK && it.CopyVideo && audioChOK && it.SubBitmap == 0
 }
 
 func isTextSubtitle(codec string) bool {

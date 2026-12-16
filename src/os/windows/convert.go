@@ -238,7 +238,7 @@ func (a *App) convertOne(ctx context.Context, it *VideoItem, o ConvertOptions,
 
 	// 目标文件已存在时：内容达标则直接跳过；否则按“跳过已存在”设置处理。
 	if st, err := os.Stat(out); err == nil && st.Size() > 0 {
-		if info, e := probeFile(a.ffprobe, out, o.Target); e == nil && info.Compliant {
+		if info, e := probeFile(a.ffprobe, out, o.Target, o.Audio); e == nil && info.Compliant {
 			a.ui(func() {
 				it.Status = "输出已达标，跳过"
 				it.Progress = 100

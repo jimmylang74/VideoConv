@@ -214,6 +214,11 @@ func (a *App) buildUI(cfg *Config) error {
 	}
 
 	a.mw.Closing().Attach(a.onClose)
+	// 目标/音频设置变化后，重新判定列表中的“已达标”状态，
+	// 避免切换音频模式（如改为立体声）后多声道源仍被跳过。
+	for _, cb := range []*walk.ComboBox{a.audioCombo, a.containerCombo, a.vcodecCombo, a.acodecCombo, a.resCombo} {
+		cb.CurrentIndexChanged().Attach(a.reapplyCompliance)
+	}
 	return nil
 }
 
@@ -241,6 +246,53 @@ func (a *App) onSelectionChanged() {
 		a.selLbl.SetText("所选项目均已达标或跳过")
 	default:
 		a.selLbl.SetText("未选择 = 转换全部待处理")
+	}
+}
+
+// reapplyCompliance 按当前目标/音频设置重新判定列表中各项的达标与跳过状态。
+// 扫描之后用户可能修改了音频（如切到“立体声 2.0”）或目标设置，此时旧的
+// “已达标，跳过”标记可能已失效：不再达标的项恢复为“就绪”，否则多声道
+// 源（如 5.1 音轨）会被错误跳过而降混不会执行。
+// 只重判扫描时标记的“已达标，跳过”项；“已有输出，跳过”、探测失败以及
+// 已完成/失败等状态不受影响。
+func (a *App) reapplyCompliance() {
+	if a.tv == nil || a.running || a.scanBusy || len(a.model.items) == 0 {
+		return
+	}
+	target := a.getTarget()
+	audioMode := a.audioCombo.CurrentIndex()
+	unskipped := false
+	for _, it := range a.model.items {
+		if it.Status == "探测失败" {
+			continue
+		}
+		// 同步刷新复制标记，保证转码使用与当前目标一致的 -c:v/-c:a 决策。
+		applyCompliance(it, target, audioMode)
+		if it.Status == "已达标，跳过" && !it.Compliant {
+			switch {
+			case isConvertedName(it.Name):
+				it.Status = "已有输出，跳过"
+			default:
+				it.SkipAlways = false
+				it.Done = false
+				it.Progress = 0
+				it.Status = "就绪"
+				unskipped = true
+			}
+			a.model.PublishRowChanged(it.row)
+		}
+	}
+	if unskipped {
+		nReady, nSkip := 0, 0
+		for _, it := range a.model.items {
+			if it.SkipAlways {
+				nSkip++
+			} else {
+				nReady++
+			}
+		}
+		a.statusLbl.SetText(fmt.Sprintf("就绪：待转换 %d 个，已达标/跳过 %d 个", nReady, nSkip))
+		a.onSelectionChanged()
 	}
 }
 
@@ -423,6 +475,7 @@ func (a *App) scan() {
 	}
 
 	recursive := a.recursiveCB.Checked()
+	audioMode := a.audioCombo.CurrentIndex()
 	a.setBusy(true, "正在扫描目录…")
 
 	go func() {
@@ -471,7 +524,7 @@ func (a *App) scan() {
 			go func() {
 				defer wg.Done()
 				sem <- struct{}{}
-				info, perr := probeFile(a.ffprobe, items[i].Path, a.getTarget())
+				info, perr := probeFile(a.ffprobe, items[i].Path, a.getTarget(), audioMode)
 				<-sem
 
 				a.ui(func() {
@@ -566,6 +619,9 @@ func (a *App) onStart() {
 			return
 		}
 	}
+
+	// 组队列前按当前设置重判达标状态（扫描后用户可能改过音频/目标设置）。
+	a.reapplyCompliance()
 
 	// 有选中行时只转换选中项（支持 Ctrl / Shift 多选），否则转换全部待处理项。
 	selected := a.tv.SelectedIndexes()
