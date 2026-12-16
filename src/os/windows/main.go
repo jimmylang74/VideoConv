@@ -367,9 +367,11 @@ func loadAppIcon() *walk.Icon {
 }
 
 func (a *App) onBrowseSrc() {
+	// 注意：不要设置 InitialDirPath。walk 会把它经 SHParseDisplayName 设为
+	// BROWSEINFO.PidlRoot，导致对话框目录树被锁定在该目录子树内，无法回到
+	// 盘符根目录/此电脑。留空则每次从桌面根（可自由导航到任何盘）开始。
 	dlg := walk.FileDialog{
-		Title:          "选择视频所在目录",
-		InitialDirPath: strings.TrimSpace(a.srcEdit.Text()),
+		Title: "选择视频所在目录",
 	}
 	ok, err := dlg.ShowBrowseFolder(a.mw)
 	if err != nil {
@@ -384,16 +386,9 @@ func (a *App) onBrowseSrc() {
 }
 
 func (a *App) onBrowseOut() {
-	initDir := strings.TrimSpace(a.outEdit.Text())
-	if initDir == "" {
-		src := strings.TrimSpace(a.srcEdit.Text())
-		if def := filepath.Join(src, "output"); src != "" && dirExists(def) {
-			initDir = def
-		} else {
-			initDir = src
-		}
-	}
-	dlg := walk.FileDialog{Title: "选择输出目录（留空则使用每个视频旁的 output 子目录）", InitialDirPath: initDir}
+	// 同 onBrowseSrc：不设置 InitialDirPath，避免对话框被锁定在上次目录，
+	// 每次从顶层开始选择。
+	dlg := walk.FileDialog{Title: "选择输出目录（留空则使用每个视频旁的 output 子目录）"}
 	ok, err := dlg.ShowBrowseFolder(a.mw)
 	if err != nil {
 		walk.MsgBox(a.mw, "选择目录失败", err.Error(), walk.MsgBoxIconError)
